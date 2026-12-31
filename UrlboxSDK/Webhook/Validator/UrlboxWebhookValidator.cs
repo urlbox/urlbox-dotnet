@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 
 namespace UrlboxSDK.Webhook.Validator;
@@ -6,6 +7,8 @@ namespace UrlboxSDK.Webhook.Validator;
 /// </summary>
 public sealed class UrlboxWebhookValidator
 {
+    private const long WebhookAgeMaxSeconds = 300;
+
     private string webhookSecret;
 
     /// <summary>
@@ -39,8 +42,14 @@ public sealed class UrlboxWebhookValidator
         string timestamp = GetTimestampFromHeader(header);
         string signature = GetSignature(header);
 
+        if (!long.TryParse(timestamp, NumberStyles.None, CultureInfo.InvariantCulture, out long timestampSeconds)
+            || Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - timestampSeconds) > WebhookAgeMaxSeconds)
+        {
+            return false;
+        }
+
         string generatedHash = GenerateHash(timestamp, content);
-        return generatedHash == signature;
+        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(generatedHash), Encoding.UTF8.GetBytes(signature));
     }
 
     /// <summary>
