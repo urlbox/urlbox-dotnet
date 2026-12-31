@@ -1,4 +1,6 @@
 using System;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using UrlboxSDK.Webhook.Resource;
 
@@ -15,11 +17,23 @@ public class UrlboxWebhookValidatorTests
         urlbox = new Urlbox("key", "secret", "webhook_secret");
     }
 
+    private static string SignedHeader(long timestamp, string content, string secret = "webhook_secret")
+    {
+        using HMACSHA256 hmac = new(Encoding.UTF8.GetBytes(secret));
+        byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(timestamp + "." + content));
+        return "t=" + timestamp + ",sha256=" + Convert.ToHexString(hash).ToLower();
+    }
+
+    private static long Now()
+    {
+        return DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    }
+
     [TestMethod]
     public void VerifyWebhookSignature_Succeeds()
     {
-        string urlboxSignature = "t=123456,sha256=41f85178517e8e031be5771ee4951bc3f6fbd871f41b4866546803576b1c3843";
         string content = "{\"event\":\"render.succeeded\",\"renderId\":\"e9617143-2a95-4962-9cc9-d72f3c413b9c\",\"result\":{\"renderUrl\":\"https://renders.urlbox.com/ub-temp-renders/renders/571f54138cd8b877077d3788/2024/1/11/e9617143-2a95-4962-9cc9-d72f3c413b9c.png\",\"size\":359081},\"meta\":{\"startTime\": \"2024-01-11T23:32:11.908Z\",\"endTime\":\"2024-01-11T23:33:32.500Z\"}}";
+        string urlboxSignature = SignedHeader(Now(), content);
         UrlboxWebhookResponse result = urlbox.VerifyWebhookSignature(urlboxSignature, content);
 
         Assert.AreEqual(result.Event, "render.succeeded");
@@ -55,7 +69,7 @@ public class UrlboxWebhookValidatorTests
     {
         Urlbox urlbox = new("key", "secret", "webhook");
         // Shar of 'content' should not match 321, but method should run if 'webhook' passed.
-        System.Exception result = Assert.ThrowsException<System.Exception>(() => urlbox.VerifyWebhookSignature("t=123,sha256=321", "content"));
+        System.Exception result = Assert.ThrowsException<System.Exception>(() => urlbox.VerifyWebhookSignature("t=" + Now() + ",sha256=321", "content"));
 
         Assert.AreEqual(
             "Cannot verify that this response came from Urlbox. Double check that you're webhook secret is correct.",
@@ -97,5 +111,37 @@ public class UrlboxWebhookValidatorTests
         string content = "{\"event\":\"render.succeeded\",\"renderId\":\"e9617143-2a95-4962-9cc9-d72f3c413b9c\",\"result\":{\"renderUrl\":\"https://renders.urlbox.com/ub-temp-renders/renders/571f54138cd8b877077d3788/2024/1/11/e9617143-2a95-4962-9cc9-d72f3c413b9c.png\",\"size\":359081},\"meta\":{\"startTime\": \"2024-01-11T23:32:11.908Z\",\"endTime\":\"2024-01-11T23:33:32.500Z\"}}";
         ArgumentException result = Assert.ThrowsException<ArgumentException>(() => urlbox.VerifyWebhookSignature(urlboxSignature, content));
         Assert.AreEqual("Unable to verify signature as header is empty or malformed. Please ensure you pass the `x-urlbox-signature` from the header of the webhook response.", result.Message);
+    }
+
+    [TestMethod]
+    public void VerifyWebhookSignature_FailsWhenOlderThanFiveMinutes()
+    {
+        string content = "{\"event\":\"render.succeeded\",\"renderId\":\"e9617143-2a95-4962-9cc9-d72f3c413b9c\"}";
+
+        System.Exception old = Assert.ThrowsException<System.Exception>(() => urlbox.VerifyWebhookSignature(SignedHeader(1657129761, content), content));
+        Assert.AreEqual("Cannot verify that this response came from Urlbox. Double check that you're webhook secret is correct.", old.Message);
+
+        System.Exception justExpired = Assert.ThrowsException<System.Exception>(() => urlbox.VerifyWebhookSignature(SignedHeader(Now() - 301, content), content));
+        Assert.AreEqual("Cannot verify that this response came from Urlbox. Double check that you're webhook secret is correct.", justExpired.Message);
+    }
+
+    [TestMethod]
+    public void VerifyWebhookSignature_FailsWhenMoreThanFiveMinutesInTheFuture()
+    {
+        string content = "{\"event\":\"render.succeeded\"}";
+
+        System.Exception result = Assert.ThrowsException<System.Exception>(() => urlbox.VerifyWebhookSignature(SignedHeader(Now() + 301, content), content));
+        Assert.AreEqual("Cannot verify that this response came from Urlbox. Double check that you're webhook secret is correct.", result.Message);
+    }
+
+    [TestMethod]
+    public void VerifyWebhookSignature_FailsWhenTimestampIsNotANumber()
+    {
+        string content = "{\"event\":\"render.succeeded\"}";
+        using HMACSHA256 hmac = new(Encoding.UTF8.GetBytes("webhook_secret"));
+        string signature = Convert.ToHexString(hmac.ComputeHash(Encoding.UTF8.GetBytes("soon." + content))).ToLower();
+
+        System.Exception result = Assert.ThrowsException<System.Exception>(() => urlbox.VerifyWebhookSignature("t=soon,sha256=" + signature, content));
+        Assert.AreEqual("Cannot verify that this response came from Urlbox. Double check that you're webhook secret is correct.", result.Message);
     }
 }
